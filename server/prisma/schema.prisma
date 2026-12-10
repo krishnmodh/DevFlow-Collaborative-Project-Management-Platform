@@ -8,15 +8,16 @@ datasource db {
 }
 
 model User {
-  id           String   @id @default(uuid())
-  name         String
-  email        String   @unique
-  passwordHash String
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  memberships  Membership[]
-  tasksCreated Task[]   @relation("TaskCreator")
-  tasksAssigned Task[]  @relation("TaskAssignee")
+  id            String       @id @default(uuid())
+  name          String
+  email         String       @unique
+  passwordHash  String
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  memberships   Membership[]
+  tasksCreated  Task[]       @relation("TaskCreator")
+  tasksAssigned Task[]       @relation("TaskAssignee")
+  activities    Activity[]   @relation("ActivityActor")
 }
 
 model Organization {
@@ -35,6 +36,7 @@ model Membership {
   role           String       @default("MEMBER")
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
   @@unique([userId, organizationId])
 }
 
@@ -48,6 +50,7 @@ model Project {
   updatedAt      DateTime     @updatedAt
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   tasks          Task[]
+  activities     Activity[]
 }
 
 model Task {
@@ -65,4 +68,22 @@ model Task {
   project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   creator     User      @relation("TaskCreator", fields: [creatorId], references: [id])
   assignee    User?     @relation("TaskAssignee", fields: [assigneeId], references: [id])
+}
+
+model Activity {
+  id         String   @id @default(uuid())
+  projectId  String
+  actorId    String
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  actor   User    @relation("ActivityActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([projectId, createdAt, id])
+  @@index([actorId])
+  @@index([entityType, entityId])
 }
