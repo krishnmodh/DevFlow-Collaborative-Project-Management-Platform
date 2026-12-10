@@ -19,6 +19,7 @@ import { prisma } from './config/database.js';
 import { notFound } from './middleware/not-found.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { sendSuccess } from './utils/api-response.js';
+import activityRoutes from './routes/activity.routes.js';
 
 const app = express();
 app.use(requestIdMiddleware);
@@ -82,6 +83,10 @@ app.use('/api', taskImportRoutes);
 app.use('/api', attachmentRoutes);
 app.use('/api/health', healthRoutes);
 app.use('/api/notifications', createNotificationsRouter(prisma));
+// Versioned activity feed API
+app.use('/api/v1/projects', activityRoutes);
+// Legacy activity feed API
+app.use('/api/projects', activityRoutes);
 app.use(notFound);
 app.use(errorHandler);
 export default app;

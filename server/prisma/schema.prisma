@@ -28,6 +28,7 @@ model User {
   taskImportBatches   TaskImportBatch[]
   attachmentsUploaded Attachment[]         @relation("AttachmentUploader")
   notifications Notification[] @relation("NotificationRecipient")
+  activities Activity[] @relation("ActivityActor")
 }
 
 model Organization {
@@ -79,6 +80,7 @@ model Project {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   tasks          Task[]
   taskImportBatches TaskImportBatch[]
+  activities Activity[]
 }
 
 model Task {
@@ -186,4 +188,21 @@ model Notification {
 
   @@index([recipientId, organizationId, createdAt])
   @@index([recipientId, organizationId, readAt])
+}
+model Activity {
+  id         String   @id @default(uuid())
+  projectId  String
+  actorId    String
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  actor   User    @relation("ActivityActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([projectId, createdAt, id])
+  @@index([actorId])
+  @@index([entityType, entityId])
 }
