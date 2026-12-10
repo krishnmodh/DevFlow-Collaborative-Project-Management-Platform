@@ -373,6 +373,21 @@ export async function commitTaskImport({
           dueDate: row.normalized.dueDate ? new Date(row.normalized.dueDate) : null,
         },
       })));
+      // Record an activity event for every successfully imported task.
+for (const task of created) {
+  await tx.activity.create({
+    data: {
+      projectId: project.id,
+      actorId: userId,
+      action: 'TASK_CREATED',
+      entityType: 'TASK',
+      entityId: task.id,
+      metadata: {
+        taskTitle: task.title,
+      },
+    },
+  });
+}
       await tx.taskImportBatch.update({
         where: { id: batch.id },
         data: { importedCount: created.length },

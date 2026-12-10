@@ -21,58 +21,129 @@ function csv(...rows) {
   return [HEADERS.join(','), ...rows].join('\n');
 }
 
-function createFakeDb({ project = { id: 'project-1', organizationId: 'org-1' }, membership = { id: 'membership-1', role: 'MEMBER' }, failNextTransaction = false } = {}) {
+function createFakeDb({
+  project = { id: 'project-1', organizationId: 'org-1' },
+  membership = { id: 'membership-1', role: 'MEMBER' },
+  failNextTransaction = false,
+  failActivityCreation = false,
+} = {}) {
   const tasks = [];
   const batches = new Map();
+  const activities = [];
+
   let nextId = 1;
   let shouldFail = failNextTransaction;
+  let shouldFailActivity = failActivityCreation;
+
   const tx = {
     task: {
       create: async ({ data }) => {
-        const task = { id: `task-${nextId++}`, ...data };
+        const task = {
+          id: `task-${nextId++}`,
+          ...data,
+        };
+
         tasks.push(task);
         return task;
       },
     },
+
     taskImportBatch: {
-      findUnique: async ({ where }) => batches.get(where.idempotencyKey) || null,
+      findUnique: async ({ where }) =>
+        batches.get(where.idempotencyKey) || null,
+
       create: async ({ data }) => {
-        const batch = { id: `batch-${nextId++}`, importedCount: 0, ...data };
+        const batch = {
+          id: `batch-${nextId++}`,
+          importedCount: 0,
+          ...data,
+        };
+
         batches.set(data.idempotencyKey, batch);
         return batch;
       },
+
       update: async ({ where, data }) => {
-        const batch = [...batches.values()].find((item) => item.id === where.id);
+        const batch = [...batches.values()].find(
+          (item) => item.id === where.id,
+        );
+
         Object.assign(batch, data);
         return batch;
       },
     },
+
+    // Mock Prisma Activity creation.
+   activity: {
+  create: async ({ data }) => {
+    if (shouldFailActivity) {
+      shouldFailActivity = false;
+      throw new Error('activity write failed');
+    }
+
+    const activity = {
+      id: `activity-${nextId++}`,
+      ...data,
+      createdAt: new Date(),
+    };
+
+    activities.push(activity);
+    return activity;
+  },
+},
   };
+
   return {
     tasks,
     batches,
-    project: { findUnique: async ({ where }) => (project && project.id === where.id ? project : null) },
+    activities,
+
+    project: {
+      findUnique: async ({ where }) =>
+        project && project.id === where.id ? project : null,
+    },
+
     membership: {
       findUnique: async ({ where }) => {
         const key = where.userId_organizationId;
-        return membership && key.organizationId === project?.organizationId ? membership : null;
+
+        return membership &&
+          key.organizationId === project?.organizationId
+          ? membership
+          : null;
       },
     },
+
     task: tx.task,
     taskImportBatch: tx.taskImportBatch,
+
     $transaction: async (callback) => {
       if (shouldFail) {
         shouldFail = false;
         throw new Error('database unavailable');
       }
+
       const taskSnapshot = tasks.slice();
       const batchSnapshot = new Map(batches);
+      const activitySnapshot = activities.slice();
+
       try {
         return await callback(tx);
       } catch (error) {
+        // Roll back all changes if the transaction fails.
         tasks.splice(0, tasks.length, ...taskSnapshot);
+
         batches.clear();
-        for (const [key, value] of batchSnapshot) batches.set(key, value);
+        for (const [key, value] of batchSnapshot) {
+          batches.set(key, value);
+        }
+
+        activities.splice(
+          0,
+          activities.length,
+          ...activitySnapshot,
+        );
+
         throw error;
       }
     },
@@ -80,29 +151,46 @@ function createFakeDb({ project = { id: 'project-1', organizationId: 'org-1' }, 
 }
 
 test('normalizeMapping accepts a valid mapping and rejects unknown, missing and duplicate columns', () => {
-  assert.deepEqual(normalizeMapping({ title: 'Title', status: 'Status' }, HEADERS), {
-    title: 'Title',
-    status: 'Status',
-  });
+  assert.deepEqual(
+    normalizeMapping(
+      { title: 'Title', status: 'Status' },
+      HEADERS,
+    ),
+    {
+      title: 'Title',
+      status: 'Status',
+    },
+  );
 
   assert.throws(
     () => normalizeMapping({ title: 'Title', owner: 'Title' }, HEADERS),
-    (error) => error.code === 'INVALID_MAPPING' && error.details.errors[0].code === 'UNKNOWN_FIELD'
+    (error) =>
+      error.code === 'INVALID_MAPPING' &&
+      error.details.errors[0].code === 'UNKNOWN_FIELD',
   );
 
   assert.throws(
     () => normalizeMapping({ status: 'Status' }, HEADERS),
-    (error) => error.details.errors.some((item) => item.code === 'REQUIRED_MAPPING')
+    (error) =>
+      error.details.errors.some(
+        (item) => item.code === 'REQUIRED_MAPPING',
+      ),
   );
 
   assert.throws(
     () => normalizeMapping({ title: 'Nope' }, HEADERS),
-    (error) => error.details.errors[0].code === 'COLUMN_NOT_FOUND'
+    (error) =>
+      error.details.errors[0].code === 'COLUMN_NOT_FOUND',
   );
 
   assert.throws(
-    () => normalizeMapping({ title: 'Title', description: 'Title' }, HEADERS),
-    (error) => error.details.errors[0].code === 'DUPLICATE_COLUMN'
+    () =>
+      normalizeMapping(
+        { title: 'Title', description: 'Title' },
+        HEADERS,
+      ),
+    (error) =>
+      error.details.errors[0].code === 'DUPLICATE_COLUMN',
   );
 });
 
@@ -111,7 +199,7 @@ test('buildImportPreview reports exact row numbers and fields for invalid rows',
     csvText: csv(
       'Write docs,Explain the API,TODO,HIGH,2026-01-15',
       ',Missing title,DONE,LOW,not-a-date',
-      'Bad status,Row,BLOCKED,NORMAL,2026-02-30'
+      'Bad status,Row,BLOCKED,NORMAL,2026-02-30',
     ),
     mapping: VALID_MAPPING,
   });
@@ -125,16 +213,25 @@ test('buildImportPreview reports exact row numbers and fields for invalid rows',
   assert.equal(preview.rows[0].normalized.priority, 'HIGH');
 
   const second = preview.rows[1];
+
   assert.equal(second.rowNumber, 3);
+
   assert.deepEqual(
     second.errors.map((error) => error.field).sort(),
-    ['dueDate', 'title']
+    ['dueDate', 'title'],
   );
 
   const third = preview.rows[2];
+
   assert.equal(third.rowNumber, 4);
-  assert.equal(third.errors.find((error) => error.field === 'status').code, 'INVALID_VALUE');
-  assert.equal(third.errors.find((error) => error.field === 'dueDate').code, 'INVALID_DATE');
+  assert.equal(
+    third.errors.find((error) => error.field === 'status').code,
+    'INVALID_VALUE',
+  );
+  assert.equal(
+    third.errors.find((error) => error.field === 'dueDate').code,
+    'INVALID_DATE',
+  );
   assert.equal(third.normalized.priority, 'MEDIUM');
 });
 
@@ -167,28 +264,56 @@ test('buildImportPreview keeps spreadsheet row numbers when blank lines are skip
 
 test('buildImportPreview rejects files without data rows and files over the row limit', () => {
   assert.throws(
-    () => buildImportPreview({ csvText: HEADERS.join(','), mapping: VALID_MAPPING }),
-    (error) => error.code === 'NO_DATA_ROWS'
+    () =>
+      buildImportPreview({
+        csvText: HEADERS.join(','),
+        mapping: VALID_MAPPING,
+      }),
+    (error) => error.code === 'NO_DATA_ROWS',
   );
 
-  const tooMany = csv(...Array.from({ length: 1001 }, (_, index) => `Task ${index},,,,`));
+  const tooMany = csv(
+    ...Array.from({ length: 1001 }, (_, index) => `Task ${index},,,,`),
+  );
+
   assert.throws(
-    () => buildImportPreview({ csvText: tooMany, mapping: VALID_MAPPING }),
-    (error) => error.code === 'TOO_MANY_ROWS'
+    () =>
+      buildImportPreview({
+        csvText: tooMany,
+        mapping: VALID_MAPPING,
+      }),
+    (error) => error.code === 'TOO_MANY_ROWS',
   );
 });
 
 test('previewTaskImport requires project access before returning a preview', async () => {
-  const body = { csvText: csv('Task,,,,'), mapping: { title: 'Title' } };
+  const body = {
+    csvText: csv('Task,,,,'),
+    mapping: { title: 'Title' },
+  };
 
   await assert.rejects(
-    previewTaskImport({ db: createFakeDb({ project: null }), userId: 'user-1', projectId: 'missing', ...body }),
-    (error) => error.statusCode === 404 && error.code === 'PROJECT_NOT_FOUND'
+    previewTaskImport({
+      db: createFakeDb({ project: null }),
+      userId: 'user-1',
+      projectId: 'missing',
+      ...body,
+    }),
+    (error) =>
+      error.statusCode === 404 &&
+      error.code === 'PROJECT_NOT_FOUND',
   );
 
   await assert.rejects(
-    previewTaskImport({ db: createFakeDb({ membership: null }), userId: 'user-1', projectId: 'project-1', ...body }),
-    (error) => error.statusCode === 403 && error.code === 'FORBIDDEN'
+    previewTaskImport({
+      db: createFakeDb({ membership: null }),
+      userId: 'user-1',
+      projectId: 'project-1',
+      ...body,
+    }),
+    (error) =>
+      error.statusCode === 403 &&
+      error.code === 'FORBIDDEN',
   );
 
   const preview = await previewTaskImport({
@@ -197,6 +322,7 @@ test('previewTaskImport requires project access before returning a preview', asy
     projectId: 'project-1',
     ...body,
   });
+
   assert.equal(preview.summary.valid, 1);
 });
 
@@ -211,10 +337,13 @@ test('commitTaskImport refuses to write until the user explicitly confirms', asy
       csvText: csv('Task,,,,'),
       mapping: { title: 'Title' },
     }),
-    (error) => error.statusCode === 400 && error.code === 'CONFIRMATION_REQUIRED'
+    (error) =>
+      error.statusCode === 400 &&
+      error.code === 'CONFIRMATION_REQUIRED',
   );
 
   assert.equal(db.tasks.length, 0);
+  assert.equal(db.activities.length, 0);
 });
 
 test('commitTaskImport refuses to write rows that still have preview errors', async () => {
@@ -230,29 +359,48 @@ test('commitTaskImport refuses to write rows that still have preview errors', as
       confirm: true,
       idempotencyKey: '11111111-1111-4111-8111-111111111111',
     }),
-    (error) => error.statusCode === 422 && error.code === 'IMPORT_HAS_ERRORS' && error.details.summary.invalid === 1
+    (error) =>
+      error.statusCode === 422 &&
+      error.code === 'IMPORT_HAS_ERRORS' &&
+      error.details.summary.invalid === 1,
   );
 
   assert.equal(db.tasks.length, 0);
+  assert.equal(db.activities.length, 0);
 });
 
 test('commitTaskImport writes normalized tasks and can be retried after a failure', async () => {
   const db = createFakeDb({ failNextTransaction: true });
+
   const input = {
     db,
     userId: 'user-1',
     projectId: 'project-1',
-    csvText: csv('First task,Desc,DONE,HIGH,2026-05-01', 'Second task,,,,'),
+    csvText: csv(
+      'First task,Desc,DONE,HIGH,2026-05-01',
+      'Second task,,,,',
+    ),
     mapping: VALID_MAPPING,
     confirm: true,
     idempotencyKey: '44444444-4444-4444-8444-444444444444',
   };
 
-  await assert.rejects(commitTaskImport(input), /database unavailable/);
+  await assert.rejects(
+    commitTaskImport(input),
+    /database unavailable/,
+  );
+
   assert.equal(db.tasks.length, 0);
+  assert.equal(db.activities.length, 0);
 
   const result = await commitTaskImport(input);
-  assert.deepEqual(result, { imported: 2, projectId: 'project-1', idempotentReplay: false });
+
+  assert.deepEqual(result, {
+    imported: 2,
+    projectId: 'project-1',
+    idempotentReplay: false,
+  });
+
   assert.equal(db.tasks.length, 2);
   assert.equal(db.tasks[0].projectId, 'project-1');
   assert.equal(db.tasks[0].creatorId, 'user-1');
@@ -261,11 +409,43 @@ test('commitTaskImport writes normalized tasks and can be retried after a failur
   assert.equal(db.tasks[0].status, 'DONE');
   assert.equal(db.tasks[1].description, null);
   assert.equal(db.tasks[1].status, 'TODO');
+
+  // Each imported task must have one Activity event.
+  assert.equal(db.activities.length, 2);
+
+  assert.deepEqual(
+    db.activities.map((activity) => ({
+      projectId: activity.projectId,
+      actorId: activity.actorId,
+      action: activity.action,
+      entityType: activity.entityType,
+      entityId: activity.entityId,
+      metadata: activity.metadata,
+    })),
+    [
+      {
+        projectId: 'project-1',
+        actorId: 'user-1',
+        action: 'TASK_CREATED',
+        entityType: 'TASK',
+        entityId: db.tasks[0].id,
+        metadata: { taskTitle: 'First task' },
+      },
+      {
+        projectId: 'project-1',
+        actorId: 'user-1',
+        action: 'TASK_CREATED',
+        entityType: 'TASK',
+        entityId: db.tasks[1].id,
+        metadata: { taskTitle: 'Second task' },
+      },
+    ],
+  );
 });
 
-
-test('replaying the same confirmed import key does not create duplicate tasks', async () => {
+test('replaying the same confirmed import key does not create duplicate tasks or activities', async () => {
   const db = createFakeDb();
+
   const input = {
     db,
     userId: 'user-1',
@@ -275,17 +455,22 @@ test('replaying the same confirmed import key does not create duplicate tasks', 
     confirm: true,
     idempotencyKey: '22222222-2222-4222-8222-222222222222',
   };
+
   const first = await commitTaskImport(input);
   const replay = await commitTaskImport(input);
+
   assert.equal(first.imported, 1);
   assert.equal(first.idempotentReplay, false);
   assert.equal(replay.imported, 1);
   assert.equal(replay.idempotentReplay, true);
+
   assert.equal(db.tasks.length, 1);
+  assert.equal(db.activities.length, 1);
 });
 
 test('reusing an import key with different CSV content is rejected', async () => {
   const db = createFakeDb();
+
   const input = {
     db,
     userId: 'user-1',
@@ -295,20 +480,30 @@ test('reusing an import key with different CSV content is rejected', async () =>
     confirm: true,
     idempotencyKey: '33333333-3333-4333-8333-333333333333',
   };
-  await commitTaskImport(input);
-  await assert.rejects(
-    () => commitTaskImport({ ...input, csvText: csv('Changed,,,,') }),
-    (error) => error.statusCode === 409 && error.code === 'IDEMPOTENCY_KEY_REUSED'
-  );
-  assert.equal(db.tasks.length, 1);
-});
 
+  await commitTaskImport(input);
+
+  await assert.rejects(
+    () =>
+      commitTaskImport({
+        ...input,
+        csvText: csv('Changed,,,,'),
+      }),
+    (error) =>
+      error.statusCode === 409 &&
+      error.code === 'IDEMPOTENCY_KEY_REUSED',
+  );
+
+  assert.equal(db.tasks.length, 1);
+  assert.equal(db.activities.length, 1);
+});
 
 test('buildImportPreview flags rows with missing or extra columns instead of silently truncating them', () => {
   const preview = buildImportPreview({
     csvText: 'Title,Status\nTask A,TODO,EXTRA\nTask B\n',
     mapping: { title: 'Title', status: 'Status' },
   });
+
   assert.equal(preview.summary.invalid, 2);
   assert.equal(preview.rows[0].errors[0].code, 'COLUMN_COUNT_MISMATCH');
   assert.equal(preview.rows[1].errors[0].code, 'COLUMN_COUNT_MISMATCH');
@@ -319,6 +514,33 @@ test('due dates reject locale-specific and impossible ISO timestamps', () => {
     csvText: 'Title,Due Date\nTask A,01/02/2026\nTask B,2026-02-30T10:00:00Z\n',
     mapping: { title: 'Title', dueDate: 'Due Date' },
   });
+
   assert.equal(preview.summary.invalid, 2);
-  assert.ok(preview.rows.every((row) => row.errors.some((error) => error.field === 'dueDate')));
+  assert.ok(
+    preview.rows.every((row) =>
+      row.errors.some((error) => error.field === 'dueDate'),
+    ),
+  );
+});
+test('task import rolls back tasks and activities when activity creation fails', async () => {
+  const db = createFakeDb({ failActivityCreation: true });
+
+  const input = {
+    db,
+    userId: 'user-1',
+    projectId: 'project-1',
+    csvText: csv('First task,,,,', 'Second task,,,,'),
+    mapping: VALID_MAPPING,
+    confirm: true,
+    idempotencyKey: '55555555-5555-4555-8555-555555555555',
+  };
+
+  await assert.rejects(
+    commitTaskImport(input),
+    /activity write failed/,
+  );
+
+  assert.equal(db.tasks.length, 0);
+  assert.equal(db.activities.length, 0);
+  assert.equal(db.batches.size, 0);
 });

@@ -1,9 +1,31 @@
-import express from 'express';
+import { Router } from 'express';
 import { requireAuth } from '../middleware/require-auth.js';
-import { getActivities } from '../controllers/activity.controller.js';
+import { validateRequest } from '../middleware/validate-request.js';
+import { createActivityController } from '../controllers/activity.controller.js';
+import {
+  projectActivityParamsSchema,
+  activityQuerySchema,
+} from '../schemas/activity.schema.js';
 
-const router = express.Router();
+export function createActivityRouter({
+  service,
+  authenticate = requireAuth,
+} = {}) {
+  const router = Router();
 
-router.get('/:projectId/activities', requireAuth, getActivities);
+  const controller = createActivityController(service);
 
-export default router;
+  router.get(
+    '/:projectId/activities',
+    authenticate,
+    validateRequest({
+      params: projectActivityParamsSchema,
+      query: activityQuerySchema,
+    }),
+    controller,
+  );
+
+  return router;
+}
+
+export default createActivityRouter();

@@ -1,7 +1,7 @@
 import { prisma } from '../config/database.js';
 
 const DEFAULT_PAGE = 1;
-const DEFAULT_LIMIT = 10;
+const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
 
 const SAFE_METADATA_FIELDS = [
@@ -9,7 +9,7 @@ const SAFE_METADATA_FIELDS = [
   'projectName',
   'oldStatus',
   'newStatus',
-  'commentPreview'
+  'commentPreview',
 ];
 
 function sanitizeMetadata(metadata) {
@@ -17,15 +17,11 @@ function sanitizeMetadata(metadata) {
     return null;
   }
 
-  const safeMetadata = {};
-
-  for (const field of SAFE_METADATA_FIELDS) {
-    if (typeof metadata[field] === 'string') {
-      safeMetadata[field] = metadata[field].slice(0, 200);
-    }
-  }
-
-  return safeMetadata;
+  return Object.fromEntries(
+    SAFE_METADATA_FIELDS
+      .filter((field) => typeof metadata[field] === 'string')
+      .map((field) => [field, metadata[field].slice(0, 200)]),
+  );
 }
 
 export function createActivityService(database) {
@@ -34,11 +30,11 @@ export function createActivityService(database) {
       projectId,
       userId,
       page = DEFAULT_PAGE,
-      limit = DEFAULT_LIMIT
+      limit = DEFAULT_LIMIT,
     }) {
       if (
-        !Number.isInteger(page) ||
-        !Number.isInteger(limit) ||
+        !Number.isSafeInteger(page) ||
+        !Number.isSafeInteger(limit) ||
         page < 1 ||
         limit < 1 ||
         limit > MAX_LIMIT
@@ -53,11 +49,11 @@ export function createActivityService(database) {
           id: projectId,
           organization: {
             memberships: {
-              some: { userId }
-            }
-          }
+              some: { userId },
+            },
+          },
         },
-        select: { id: true }
+        select: { id: true },
       });
 
       if (!project) {
@@ -73,7 +69,7 @@ export function createActivityService(database) {
           where: { projectId },
           orderBy: [
             { createdAt: 'desc' },
-            { id: 'desc' }
+            { id: 'desc' },
           ],
           skip,
           take: limit,
@@ -87,30 +83,31 @@ export function createActivityService(database) {
             actor: {
               select: {
                 id: true,
-                name: true
-              }
-            }
-          }
+                name: true,
+                isActive: true,
+              },
+            },
+          },
         }),
-
         database.activity.count({
-          where: { projectId }
-        })
+          where: { projectId },
+        }),
       ]);
 
       return {
-        activities: activities.map(activity => ({
+        activities: activities.map((activity) => ({
           ...activity,
-          metadata: sanitizeMetadata(activity.metadata)
+          actor: activity.actor?.isActive === false ? null : activity.actor,
+          metadata: sanitizeMetadata(activity.metadata),
         })),
         pagination: {
           page,
           limit,
           total,
-          totalPages: Math.ceil(total / limit)
-        }
+          totalPages: Math.ceil(total / limit),
+        },
       };
-    }
+    },
   };
 }
 

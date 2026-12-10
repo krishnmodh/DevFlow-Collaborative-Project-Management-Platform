@@ -99,10 +99,24 @@ export async function deleteTask(
       },
     });
 
-    // The conditional update makes repeated/concurrent deletes idempotently fail.
+        // The conditional update makes repeated/concurrent deletes idempotently fail.
     if (update.count !== 1) {
       throw httpError(404, 'Task not found or already deleted', 'TASK_NOT_FOUND');
     }
+
+    // Record the task deletion in the same database transaction.
+    await tx.activity.create({
+      data: {
+        projectId: task.projectId,
+        actorId,
+        action: 'TASK_DELETED',
+        entityType: 'TASK',
+        entityId: task.id,
+        metadata: {
+          taskTitle: task.title,
+        },
+      },
+    });
 
     return {
       id: task.id,

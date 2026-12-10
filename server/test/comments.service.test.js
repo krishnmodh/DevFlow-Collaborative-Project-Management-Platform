@@ -11,56 +11,193 @@ const id = {
 };
 function makeDb() {
   const state = {
-    tasks:[
-      {id:id.taskA,projectId:id.projectA,deletedAt:null},
-      {id:id.taskB,projectId:id.projectB,deletedAt:null},
-      {id:id.deletedTask,projectId:id.projectA,deletedAt:new Date()},
+    tasks: [
+      { id: id.taskA, projectId: id.projectA, deletedAt: null },
+      { id: id.taskB, projectId: id.projectB, deletedAt: null },
+      { id: id.deletedTask, projectId: id.projectA, deletedAt: new Date() },
     ],
-    projects:[{id:id.projectA,organizationId:id.orgA},{id:id.projectB,organizationId:id.orgB}],
-    memberships:[
-      {userId:id.member,organizationId:id.orgA,role:'MEMBER'},
-      {userId:id.other,organizationId:id.orgB,role:'MEMBER'},
-      {userId:id.admin,organizationId:id.orgA,role:'ADMIN'},
+    projects: [
+      { id: id.projectA, organizationId: id.orgA },
+      { id: id.projectB, organizationId: id.orgB },
     ],
-    comments:[],
+    memberships: [
+      { userId: id.member, organizationId: id.orgA, role: 'MEMBER' },
+      { userId: id.other, organizationId: id.orgB, role: 'MEMBER' },
+      { userId: id.admin, organizationId: id.orgA, role: 'ADMIN' },
+    ],
+    comments: [],
+    activities: [],
   };
-  const tx = {
-    task:{findFirst:async ({where})=>{
-      const task=state.tasks.find(x=>x.id===where.id && x.deletedAt===null && (!where.projectId || x.projectId===where.projectId));
-      if(!task)return null;
-      const project=state.projects.find(x=>x.id===task.projectId);
-      return {id:task.id,projectId:task.projectId,project:{organizationId:project.organizationId}};
-    }},
-    membership:{findUnique:async ({where})=>{
-      const key=where.userId_organizationId;
-      return state.memberships.find(x=>x.userId===key.userId && x.organizationId===key.organizationId) || null;
-    }},
-    comment:{
-      create:async ({data})=>{
-        const row={id:'comment-'+(state.comments.length+1),...data,editedAt:null,deletedAt:null,deletedById:null,
-          createdAt:new Date(Date.UTC(2026,11,10,12,0,state.comments.length)),updatedAt:new Date(),author:{id:data.authorId,name:'Member'}};
-        state.comments.push(row);return row;
-      },
-      findMany:async ({where,skip,take})=>state.comments.filter(x=>x.taskId===where.taskId)
-        .sort((a,b)=>b.createdAt-a.createdAt || b.id.localeCompare(a.id)).slice(skip,skip+take),
-      count:async ({where})=>state.comments.filter(x=>x.taskId===where.taskId).length,
-      findFirst:async ({where})=>{
-        const row=state.comments.find(x=>x.id===where.id && x.deletedAt===null);if(!row)return null;
-        const task=state.tasks.find(x=>x.id===row.taskId);
-        if(where.task?.is?.deletedAt===null && (!task || task.deletedAt!==null))return null;
-        const project=state.projects.find(x=>x.id===task.projectId);
-        return {...row,task:{id:task.id,deletedAt:task.deletedAt,project:{organizationId:project.organizationId}}};
-      },
-      updateMany:async ({where,data})=>{
-        const row=state.comments.find(x=>x.id===where.id && x.deletedAt===null);if(!row)return {count:0};
-        const task=state.tasks.find(x=>x.id===row.taskId);
-        if(where.task?.is?.deletedAt===null && (!task || task.deletedAt!==null))return {count:0};
-        Object.assign(row,data);return {count:1};
-      },
-      findUnique:async ({where})=>state.comments.find(x=>x.id===where.id) || null,
+
+  const db = {
+    state,
+
+    $transaction: async (callback) => {
+      const draft = structuredClone(state);
+
+      const tx = {
+        task: {
+          findFirst: async ({ where }) => {
+            const task = draft.tasks.find(
+              (x) =>
+                x.id === where.id &&
+                x.deletedAt === null &&
+                (!where.projectId || x.projectId === where.projectId),
+            );
+
+            if (!task) return null;
+
+            const project = draft.projects.find(
+              (x) => x.id === task.projectId,
+            );
+
+            return {
+              id: task.id,
+              projectId: task.projectId,
+              project: { organizationId: project.organizationId },
+            };
+          },
+        },
+
+        membership: {
+          findUnique: async ({ where }) => {
+            const key = where.userId_organizationId;
+
+            return (
+              draft.memberships.find(
+                (x) =>
+                  x.userId === key.userId &&
+                  x.organizationId === key.organizationId,
+              ) || null
+            );
+          },
+        },
+
+        comment: {
+          create: async ({ data }) => {
+            const row = {
+              id: `comment-${draft.comments.length + 1}`,
+              ...data,
+              editedAt: null,
+              deletedAt: null,
+              deletedById: null,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              author: {
+                id: data.authorId,
+                name: 'Member',
+              },
+            };
+
+            draft.comments.push(row);
+            return row;
+          },
+
+          findMany: async ({ where, skip, take }) =>
+            draft.comments
+              .filter((x) => x.taskId === where.taskId)
+              .sort(
+                (a, b) =>
+                  b.createdAt - a.createdAt ||
+                  b.id.localeCompare(a.id),
+              )
+              .slice(skip, skip + take),
+
+          count: async ({ where }) =>
+            draft.comments.filter(
+              (x) => x.taskId === where.taskId,
+            ).length,
+
+          findFirst: async ({ where }) => {
+            const row = draft.comments.find(
+              (x) => x.id === where.id && x.deletedAt === null,
+            );
+
+            if (!row) return null;
+
+            const task = draft.tasks.find(
+              (x) => x.id === row.taskId,
+            );
+
+            if (
+              where.task?.is?.deletedAt === null &&
+              (!task || task.deletedAt !== null)
+            ) {
+              return null;
+            }
+
+            const project = draft.projects.find(
+              (x) => x.id === task.projectId,
+            );
+
+            return {
+              ...row,
+              task: {
+                id: task.id,
+                projectId: task.projectId,
+                deletedAt: task.deletedAt,
+                project: {
+                  organizationId: project.organizationId,
+                },
+              },
+            };
+          },
+
+          updateMany: async ({ where, data }) => {
+            const row = draft.comments.find(
+              (x) => x.id === where.id && x.deletedAt === null,
+            );
+
+            if (!row) return { count: 0 };
+
+            const task = draft.tasks.find(
+              (x) => x.id === row.taskId,
+            );
+
+            if (
+              where.task?.is?.deletedAt === null &&
+              (!task || task.deletedAt !== null)
+            ) {
+              return { count: 0 };
+            }
+
+            Object.assign(row, data);
+            return { count: 1 };
+          },
+
+          findUnique: async ({ where }) =>
+            draft.comments.find(
+              (x) => x.id === where.id,
+            ) || null,
+        },
+
+        // Activity event mock
+        activity: {
+          create: async ({ data }) => {
+            const activity = {
+              id: `activity-${draft.activities.length + 1}`,
+              ...data,
+              createdAt: new Date(),
+            };
+
+            draft.activities.push(activity);
+            return activity;
+          },
+        },
+      };
+
+      const result = await callback(tx);
+
+      // Commit all changes together.
+      state.tasks = draft.tasks;
+      state.comments = draft.comments;
+      state.activities = draft.activities;
+
+      return result;
     },
   };
-  return {state,$transaction:async fn=>fn(tx)};
+
+  return db;
 }
 
 test('members can create and list task comments with deterministic pagination',async()=>{
@@ -112,4 +249,86 @@ test('non-members cannot edit or delete comments and unauthenticated calls fail 
     e=>e.statusCode===403 && e.code==='TENANT_FORBIDDEN');
   await assert.rejects(()=>createComment({taskId:id.taskA,actorId:'',content:'no'},db),
     e=>e.statusCode===401 && e.code==='UNAUTHENTICATED');
+});
+
+test('creating a comment records a COMMENT_ADDED activity event', async () => {
+  const db = makeDb();
+
+  await createComment(
+    {
+      taskId: id.taskA,
+      actorId: id.member,
+      content: 'This feature is completed',
+    },
+    db,
+  );
+
+  assert.equal(db.state.activities.length, 1);
+
+  const activity = db.state.activities[0];
+
+  assert.equal(activity.projectId, id.projectA);
+  assert.equal(activity.actorId, id.member);
+  assert.equal(activity.action, 'COMMENT_ADDED');
+  assert.equal(activity.entityType, 'TASK');
+  assert.equal(activity.entityId, id.taskA);
+
+  assert.deepEqual(activity.metadata, {
+    commentPreview: 'This feature is completed',
+  });
+});
+test('comment creation, editing and deletion generate activity events', async () => {
+  const db = makeDb();
+
+  const comment = await createComment(
+    {
+      taskId: id.taskA,
+      actorId: id.member,
+      content: 'Original comment',
+    },
+    db,
+  );
+
+  await editComment(
+    {
+      commentId: comment.id,
+      actorId: id.member,
+      content: 'Edited comment',
+    },
+    db,
+  );
+
+  await deleteComment(
+    {
+      commentId: comment.id,
+      actorId: id.admin,
+    },
+    db,
+  );
+
+  assert.equal(db.state.activities.length, 3);
+
+  const [created, edited, deleted] = db.state.activities;
+
+  // Comment creation
+  assert.equal(created.action, 'COMMENT_ADDED');
+  assert.equal(created.actorId, id.member);
+  assert.equal(created.entityId, id.taskA);
+  assert.deepEqual(created.metadata, {
+    commentPreview: 'Original comment',
+  });
+
+  // Comment editing
+  assert.equal(edited.action, 'TASK_UPDATED');
+  assert.equal(edited.actorId, id.member);
+  assert.equal(edited.entityId, id.taskA);
+  assert.deepEqual(edited.metadata, {
+    commentPreview: 'Edited comment',
+  });
+
+  // Comment deletion
+  assert.equal(deleted.action, 'TASK_UPDATED');
+  assert.equal(deleted.actorId, id.admin);
+  assert.equal(deleted.entityId, id.taskA);
+  assert.deepEqual(deleted.metadata, {});
 });

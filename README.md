@@ -27,33 +27,34 @@ Health: http://localhost:5000/api/v1/health (legacy alias: /api/health)
 
 ## API versioning
 
-New API routes must be registered under `/api/v1`. Keep existing unversioned routes available as
-compatibility aliases while clients migrate. Introduce `/api/v2` only for intentionally breaking API
-changes; do not silently change the contract of an existing version.
+New API routes must be registered under `/api/v1`. Keep existing unversioned routes available as compatibility aliases while clients migrate. Introduce `/api/v2` only for intentionally breaking API changes; do not silently change the contract of an existing version.
 
 ## Code quality
 
-The repository uses a shared ESLint flat configuration and Prettier configuration for the client
-and server workspaces. Run these commands from the repository root:
+The repository uses a shared ESLint flat configuration and Prettier configuration for the client and server workspaces. Run these commands from the repository root:
 
-| Command                | Purpose                                                           |
-| ---------------------- | ----------------------------------------------------------------- |
-| `npm run lint`         | Check JavaScript and JSX files with ESLint                        |
-| `npm run lint:fix`     | Automatically fix supported ESLint issues                         |
-| `npm run format`       | Format supported files with Prettier                              |
+| Command | Purpose |
+|---|---|
+| `npm run lint` | Check JavaScript and JSX files with ESLint |
+| `npm run lint:fix` | Automatically fix supported ESLint issues |
+| `npm run format` | Format supported files with Prettier |
 | `npm run format:check` | Check tooling configuration, documentation and QA test formatting |
-| `npm run build`        | Build the client and run the server syntax check                  |
-| `npm test`             | Run available workspace tests                                     |
+| `npm run build` | Build the client and run the server syntax check |
+| `npm test` | Run available workspace tests |
 
-The formatting check covers the tooling configuration, contributor guidance, and QA test files.
-ESLint checks JavaScript and JSX files throughout the repository.
+The formatting check covers the tooling configuration, contributor guidance, and QA test files. ESLint checks JavaScript and JSX files throughout the repository.
+
 Run `npm install` after pulling changes so the root development tools are installed.
 
-Generated output, dependencies, coverage reports and Prisma migrations are excluded from formatting
-and linting where appropriate.
+Generated output, dependencies, coverage reports and Prisma migrations are excluded from formatting and linting where appropriate.
 
 ## Notifications API
-Apply the server Prisma migrations before using the endpoints (`npm run db:migrate`). The notification schema is added by an additive migration after the canonical `0_init` baseline. All notification endpoints require an `Authorization: Bearer <JWT>` header. They use the shared `requireAuth` middleware, which validates HS256 tokens using `JWT_SECRET`, requires the authenticated user ID in `sub` and a future `exp` claim, and reloads the active user from the database. This repository does not yet include login/token-issuing routes, so a trusted auth provider must issue the access token.
+
+Apply the server Prisma migrations before using the endpoints (`npm run db:migrate`). The notification schema is added by an additive migration after the canonical `0_init` baseline.
+
+All notification endpoints require an `Authorization: Bearer <JWT>` header. They use the shared `requireAuth` middleware, which validates HS256 tokens using `JWT_SECRET`, requires the authenticated user ID in `sub` and a future `exp` claim, and reloads the active user from the database.
+
+This repository does not yet include login/token-issuing routes, so a trusted auth provider must issue the access token.
 
 - `GET /api/v1/notifications?page=1&limit=20` returns the signed-in user's notifications in organizations where they are a current member. `page` starts at 1; `limit` defaults to 20 and must be between 1 and 100. The standard success envelope contains `success`, `message`, and `data`; `data` includes `notifications` and `pagination` (`page`, `limit`, `total`, `totalPages`).
 - `GET /api/v1/notifications/unread-count` returns the unread count in `data.count` of the standard success envelope.
@@ -66,27 +67,31 @@ The list and unread count include notifications only when the recipient is still
 ## Activity Feed API
 
 ### Endpoint
-`GET /api/projects/:projectId/activities`
+
+`GET /api/v1/projects/:projectId/activities`
+
+The legacy endpoint `/api/projects/:projectId/activities` is also supported.
 
 Returns a paginated activity feed for a project.
 
 ### Authentication
+
 Requires a valid JWT access token in the request header:
 
 `Authorization: Bearer <token>`
 
-The current middleware expects the authenticated user's ID in the JWT `sub` claim. The token issuer must use this claim format.
+The authenticated user's ID is obtained from the JWT `sub` claim. The API uses the shared database-backed `requireAuth` middleware to validate the current user.
 
 ### Query parameters
 
 | Parameter | Default | Description |
 |---|---:|---|
 | `page` | 1 | Positive page number |
-| `limit` | 10 | Number of records per page; maximum 100 |
+| `limit` | 20 | Number of records per page; maximum 100 |
 
 Example:
 
-`GET /api/projects/project-123/activities?page=1&limit=10`
+`GET /api/v1/projects/project-123/activities?page=1&limit=10`
 
 ### Successful response
 
@@ -106,7 +111,8 @@ Example:
         "createdAt": "2026-12-10T10:00:00.000Z",
         "actor": {
           "id": "user-id",
-          "name": "Example User"
+          "name": "Example User",
+          "isActive": true
         }
       }
     ],
@@ -123,14 +129,20 @@ Example:
 ### Error responses
 
 - `400` — Invalid pagination parameters. `page` and `limit` must be positive integers; `limit` cannot exceed 100.
-- `401` — Missing, invalid, or expired JWT.
+- `401` — Missing, invalid, or expired JWT, or an inactive user.
 - `404` — Project not found or the authenticated user is not a member of the project's organization.
 
 ### Authorization and tenant isolation
-The API checks that the authenticated user has a membership in the organization that owns the requested project before querying its activity records. A project that is missing or inaccessible returns the same `404` response.
+
+The API checks that the authenticated user has a membership in the organization that owns the requested project before querying its activity records.
+
+A project that is missing or inaccessible returns the same `404` response. Users cannot access activity records belonging to projects in other organizations.
 
 ### Actor summaries and metadata
-Activity responses include only the actor's `id` and `name`. Metadata is restricted to the following string fields, with each value limited to 200 characters:
+
+Activity responses include the actor's `id`, `name`, and active status. If an actor is deactivated or unavailable, actor details are returned as `null`.
+
+Metadata is restricted to the following string fields, with each value limited to 200 characters:
 
 - `taskTitle`
 - `projectName`
@@ -140,32 +152,37 @@ Activity responses include only the actor's `id` and `name`. Metadata is restric
 
 Other metadata fields are omitted. Null or non-object metadata is returned as `null`.
 
+### Activity event generation
+
+Activity events are recorded in the same database transaction as their corresponding operations. If an operation or Activity write fails, the transaction is rolled back.
+
+| Action | Trigger | Metadata |
+|---|---|---|
+| `TASK_CREATED` | Task created through CSV import | `taskTitle` |
+| `TASK_DELETED` | Task soft-deleted | `taskTitle` |
+| `TASK_COMMENTED` | Comment created | `commentPreview` |
+| `TASK_UPDATED` | Comment edited | `commentPreview` |
+| `TASK_UPDATED` | Comment deleted | Empty object |
+
+Activity records are associated with the project and task and identify the authenticated user who performed the operation.
+
 ## Student contribution
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md), choose an open issue, wait for assignment, create a feature
-branch, and submit a pull request referencing the issue. Do not work on an issue assigned to another
-student.
+Read [CONTRIBUTING.md](CONTRIBUTING.md), choose an open issue, wait for assignment, create a feature branch, and submit a pull request referencing the issue. Do not work on an issue assigned to another student.
 
 ## Project status
 
-This repository contains the initial working foundation. Features are intentionally divided into
-GitHub issues for student implementation.
+This repository contains the initial working foundation. Features are intentionally divided into GitHub issues for student implementation.
 
 ## Request IDs and structured logging
 
-Every API response includes an `X-Request-ID` header. Valid incoming IDs are preserved; invalid or
-missing values are replaced with a generated UUID. Use the value to correlate client reports with
-server logs.
+Every API response includes an `X-Request-ID` header. Valid incoming IDs are preserved; invalid or missing values are replaced with a generated UUID. Use the value to correlate client reports with server logs.
 
-Server logs are structured JSON and include request ID, method, path (without query parameters),
-status, and duration. Request bodies, authorization headers, cookies, and sensitive metadata are
-redacted. Production error responses include the request ID but do not expose internal 5xx messages
-or stack traces.
+Server logs are structured JSON and include request ID, method, path (without query parameters), status, and duration. Request bodies, authorization headers, cookies, and sensitive metadata are redacted. Production error responses include the request ID but do not expose internal 5xx messages or stack traces.
 
 ## Password reset API
 
-The password reset endpoints are mounted under `/api/v1/auth`. The legacy `/api/auth` paths
-remain available during client migration.
+The password reset endpoints are mounted under `/api/v1/auth`. The legacy `/api/auth` paths remain available during client migration.
 
 Request a reset (always returns the same accepted response, whether the email exists or not):
 
@@ -185,11 +202,9 @@ Content-Type: application/json
 {"token":"<reset-token>","newPassword":"NewSecurePassword!42"}
 ```
 
-Tokens are stored as SHA-256 hashes, expire after 30 minutes, and are atomically consumed when a
-password is changed. Reset requests and confirmations have separate rate limits. Configure
-`PASSWORD_RESET_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
-`SMTP_PASSWORD`, and `MAIL_FROM` in `server/.env` to enable delivery. Production delivery
-requires SMTP and an HTTPS reset URL.
+Tokens are stored as SHA-256 hashes, expire after 30 minutes, and are atomically consumed when a password is changed. Reset requests and confirmations have separate rate limits.
+
+Configure `PASSWORD_RESET_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `MAIL_FROM` in `server/.env` to enable delivery. Production delivery requires SMTP and an HTTPS reset URL.
 
 ## Running DevFlow with Docker
 
@@ -202,15 +217,13 @@ Docker Compose can run PostgreSQL, the Express API, and the React frontend as a 
 
 ### Environment setup
 
-Copy the root example file and set a strong JWT secret (at least 32 characters) and a PostgreSQL
-password. Use URL-safe characters in the database password because Compose builds the database URL.
+Copy the root example file and set a strong JWT secret (at least 32 characters) and a PostgreSQL password. Use URL-safe characters in the database password because Compose builds the database URL.
 
 ```bash
 cp .env.example .env
 ```
 
-Never commit the generated `.env` file. The Docker build context excludes environment files and
-local secrets.
+Never commit the generated `.env` file. The Docker build context excludes environment files and local secrets.
 
 ### Build and start
 
@@ -221,27 +234,24 @@ docker compose up --build -d --wait
 The startup order is deliberate:
 
 1. PostgreSQL starts and must pass its readiness check.
-2. The one-shot `migrate` service runs `prisma migrate deploy` against the committed migration
-   history.
+2. The one-shot `migrate` service runs `prisma migrate deploy` against the committed migration history.
 3. The API starts only after migrations complete successfully.
 4. The frontend starts only after the API health check passes.
 
-The Dockerfiles install workspace dependencies during the image build; they do not require a
-committed root `package-lock.json`. Do not use `prisma db push` or generate migrations at runtime.
+The Dockerfiles install workspace dependencies during the image build; they do not require a committed root `package-lock.json`. Do not use `prisma db push` or generate migrations at runtime.
 
 ### Application URLs
 
-| Service              | URL                                 |
-| -------------------- | ----------------------------------- |
-| Frontend             | http://localhost:8080               |
-| Express API          | http://localhost:5000               |
-| API health           | http://localhost:5000/api/health    |
+| Service | URL |
+|---|---|
+| Frontend | http://localhost:8080 |
+| Express API | http://localhost:5000 |
+| API health | http://localhost:5000/api/health |
 | Versioned API health | http://localhost:5000/api/v1/health |
-| Frontend health      | http://localhost:8080/health        |
-| Proxied API health   | http://localhost:8080/api/health    |
+| Frontend health | http://localhost:8080/health |
+| Proxied API health | http://localhost:8080/api/health |
 
-The PostgreSQL and direct API ports are bound to localhost. The frontend port is published for
-browser access; configure the host port with `FRONTEND_PORT`.
+The PostgreSQL and direct API ports are bound to localhost. The frontend port is published for browser access; configure the host port with `FRONTEND_PORT`.
 
 ### Run the containers individually
 
@@ -273,14 +283,10 @@ docker compose logs migrate
 docker compose down
 ```
 
-PostgreSQL data is stored in the named `devflow_pgdata` volume and is preserved by
-`docker compose down`. Do not use `docker compose down -v` unless you intentionally want to
-delete the database volume.
+PostgreSQL data is stored in the named `devflow_pgdata` volume and is preserved by `docker compose down`. Do not use `docker compose down -v` unless you intentionally want to delete the database volume.
 
 ### Existing databases
 
-If tables already exist but Prisma migration history has not been recorded, verify that the live
-schema exactly matches the canonical baseline before marking it applied. A maintainer may then run
-`npx prisma migrate resolve --applied 0_init` from the server workspace. Never mark an
-incompatible schema as applied, reset production data, or delete migration records blindly.
+If tables already exist but Prisma migration history has not been recorded, verify that the live schema exactly matches the canonical baseline before marking it applied. A maintainer may then run `npx prisma migrate resolve --applied 0_init` from the server workspace.
 
+Never mark an incompatible schema as applied, reset production data, or delete migration records blindly.

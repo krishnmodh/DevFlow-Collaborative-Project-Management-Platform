@@ -22,7 +22,7 @@ async function getAuthorizedComment(tx, { commentId, actorId }) {
   if (typeof actorId !== 'string' || !actorId.trim()) throw httpError(401, 'Authentication required', 'UNAUTHENTICATED');
   const comment = await tx.comment.findFirst({
     where: { id: commentId, deletedAt: null, task: { is: { deletedAt: null } } },
-    include: { task: { select: { id: true, deletedAt: true, project: { select: { organizationId: true } } } } },
+    include: { task: { select: { id: true, projectId: true, deletedAt: true, project: { select: { organizationId: true } } } } },
   });
   if (!comment) throw httpError(404, 'Comment not found', 'COMMENT_NOT_FOUND');
   const organizationId = comment.task.project.organizationId;
@@ -38,10 +38,41 @@ function selectComment() {
     deletedById: true, createdAt: true, updatedAt: true, author: { select: { id: true, name: true } } };
 }
 function formatComment(comment) { return comment.deletedAt ? { ...comment, content: null } : comment; }
-export async function createComment({ taskId, projectId, actorId, content }, db = defaultPrisma) {
+export async function createComment(
+  { taskId, projectId, actorId, content },
+  db = defaultPrisma,
+) {
   return db.$transaction(async (tx) => {
-    const { task } = await getAuthorizedTask(tx, { taskId, projectId, actorId });
-    return tx.comment.create({ data: { taskId: task.id, authorId: actorId, content }, select: selectComment() });
+    const { task } = await getAuthorizedTask(tx, {
+      taskId,
+      projectId,
+      actorId,
+    });
+
+    const comment = await tx.comment.create({
+      data: {
+        taskId: task.id,
+        authorId: actorId,
+        content,
+      },
+      select: selectComment(),
+    });
+
+    // Record comment creation in the same transaction.
+    await tx.activity.create({
+      data: {
+        projectId: task.projectId,
+        actorId,
+        action: 'COMMENT_ADDED',
+        entityType: 'TASK',
+        entityId: task.id,
+        metadata: {
+          commentPreview: content.slice(0, 200),
+        },
+      },
+    });
+
+    return comment;
   });
 }
 export async function listComments({ taskId, projectId, actorId, skip, take }, db = defaultPrisma) {
@@ -55,30 +86,118 @@ export async function listComments({ taskId, projectId, actorId, skip, take }, d
     return { items: comments.map(formatComment), total };
   });
 }
-export async function editComment({ commentId, actorId, content }, db = defaultPrisma) {
+export async function editComment(
+  { commentId, actorId, content },
+  db = defaultPrisma,
+) {
   return db.$transaction(async (tx) => {
-    const { comment } = await getAuthorizedComment(tx, { commentId, actorId });
-    if (comment.authorId !== actorId) throw httpError(403, 'Only the comment author can edit this comment', 'FORBIDDEN');
-    const updated = await tx.comment.updateMany({
-      where: { id: comment.id, deletedAt: null, task: { is: { deletedAt: null } } },
-      data: { content, editedAt: new Date() },
+    const { comment } = await getAuthorizedComment(tx, {
+      commentId,
+      actorId,
     });
-    if (updated.count !== 1) throw httpError(404, 'Comment not found', 'COMMENT_NOT_FOUND');
-    return tx.comment.findUnique({ where: { id: comment.id }, select: selectComment() });
+
+    if (comment.authorId !== actorId) {
+      throw httpError(
+        403,
+        'Only the comment author can edit this comment',
+        'FORBIDDEN',
+      );
+    }
+
+    const updated = await tx.comment.updateMany({
+      where: {
+        id: comment.id,
+        deletedAt: null,
+        task: { is: { deletedAt: null } },
+      },
+      data: {
+        content,
+        editedAt: new Date(),
+      },
+    });
+
+    if (updated.count !== 1) {
+      throw httpError(404, 'Comment not found', 'COMMENT_NOT_FOUND');
+    }
+
+    const updatedComment = await tx.comment.findUnique({
+      where: { id: comment.id },
+      select: selectComment(),
+    });
+
+    // Record comment editing in the same transaction.
+    await tx.activity.create({
+      data: {
+        projectId: comment.task.projectId,
+        actorId,
+        action: 'TASK_UPDATED',
+        entityType: 'TASK',
+        entityId: comment.task.id,
+        metadata: {
+          commentPreview: content.slice(0, 200),
+        },
+      },
+    });
+
+    return updatedComment;
   });
 }
-export async function deleteComment({ commentId, actorId }, db = defaultPrisma) {
+export async function deleteComment(
+  { commentId, actorId },
+  db = defaultPrisma,
+) {
   return db.$transaction(async (tx) => {
-    const { comment, membership } = await getAuthorizedComment(tx, { commentId, actorId });
-    const isAuthor = comment.authorId === actorId;
-    const isModerator = MODERATOR_ROLES.has(String(membership.role || '').toUpperCase());
-    if (!isAuthor && !isModerator) throw httpError(403, 'Only the comment author or an organization admin can delete this comment', 'FORBIDDEN');
-    const deletedAt = new Date();
-    const result = await tx.comment.updateMany({
-      where: { id: comment.id, deletedAt: null, task: { is: { deletedAt: null } } },
-      data: { deletedAt, deletedById: actorId },
+    const { comment, membership } = await getAuthorizedComment(tx, {
+      commentId,
+      actorId,
     });
-    if (result.count !== 1) throw httpError(404, 'Comment not found', 'COMMENT_NOT_FOUND');
-    return { id: comment.id, deletedAt: deletedAt.toISOString(), deletedById: actorId };
+
+    const isAuthor = comment.authorId === actorId;
+    const isModerator = MODERATOR_ROLES.has(
+      String(membership.role || '').toUpperCase(),
+    );
+
+    if (!isAuthor && !isModerator) {
+      throw httpError(
+        403,
+        'Only the comment author or an organization admin can delete this comment',
+        'FORBIDDEN',
+      );
+    }
+
+    const deletedAt = new Date();
+
+    const result = await tx.comment.updateMany({
+      where: {
+        id: comment.id,
+        deletedAt: null,
+        task: { is: { deletedAt: null } },
+      },
+      data: {
+        deletedAt,
+        deletedById: actorId,
+      },
+    });
+
+    if (result.count !== 1) {
+      throw httpError(404, 'Comment not found', 'COMMENT_NOT_FOUND');
+    }
+
+    await tx.activity.create({
+      data: {
+        projectId: comment.task.projectId,
+        actorId,
+        action: 'TASK_UPDATED',
+        entityType: 'TASK',
+        entityId: comment.task.id,
+        metadata: {},
+      },
+    });
+
+    return {
+      id: comment.id,
+      deletedAt: deletedAt.toISOString(),
+      deletedById: actorId,
+    };
   });
 }

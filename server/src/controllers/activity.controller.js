@@ -1,37 +1,29 @@
 import { getProjectActivities } from '../services/activity.service.js';
+import { parsePagination } from '../utils/pagination.js';
+import { sendSuccess } from '../utils/api-response.js';
 
-export async function getActivities(req, res, next) {
-  try {
-    const { projectId } = req.params;
+export function createActivityController(
+  service = { getProjectActivities },
+) {
+  return async function getActivities(req, res, next) {
+    try {
+      const { page, limit } = parsePagination(req.validated.query);
 
-    const page = Number(req.query.page ?? 1);
-    const limit = Number(req.query.limit ?? 10);
-
-    if (
-      !Number.isInteger(page) ||
-      !Number.isInteger(limit) ||
-      page < 1 ||
-      limit < 1 ||
-      limit > 100
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: 'Page must be a positive integer and limit must be between 1 and 100'
+      const result = await service.getProjectActivities({
+        projectId: req.validated.params.projectId,
+        userId: req.user.id,
+        page,
+        limit,
       });
+
+      return sendSuccess(res, {
+        message: 'Project activities fetched successfully',
+        data: result,
+      });
+    } catch (error) {
+      return next(error);
     }
-
-    const result = await getProjectActivities({
-      projectId,
-      userId: req.user.id,
-      page,
-      limit
-    });
-
-    return res.status(200).json({
-      success: true,
-      data: result
-    });
-  } catch (error) {
-    next(error);
-  }
+  };
 }
+
+export const getActivities = createActivityController();
